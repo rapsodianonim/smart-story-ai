@@ -1,22 +1,20 @@
 import re
 import html
 import hashlib
-import subprocess
-import tempfile
 import time
-import wave
+import os
 from io import BytesIO
 from pathlib import Path
 
 from PIL import Image, ImageOps
-import imageio_ffmpeg
 import streamlit as st
-import ollama
-from piper import PiperVoice
+from google import genai
+from google.genai import types
+from gtts import gTTS
 
 # ============================================================
 # SMART STORY AI
-# Vision AI Qwen2.5-VL + Piper Text-to-Speech
+# Vision AI Gemini + Google Text-to-Speech
 # ============================================================
 
 st.set_page_config(page_title="Smart Story AI", page_icon="📚", layout="wide")
@@ -155,14 +153,23 @@ st.markdown("""
 </style>
 """, unsafe_allow_html=True)
 
-VISION_MODEL = "qwen2.5vl:3b"
-VOICE_MODEL = "models/id_ID-news_tts-medium.onnx"
+VISION_MODEL = "gemini-2.5-flash"
 HEADER_IMAGE = Path(__file__).with_name("smart_story_ai_header_fantasy.png")
 
 
-@st.cache_resource(show_spinner="Memuat model suara bahasa Indonesia...")
-def load_voice():
-    return PiperVoice.load(VOICE_MODEL)
+def get_gemini_client():
+    """Ambil API key dari Streamlit Secrets atau environment variable."""
+    api_key = None
+    try:
+        api_key = st.secrets.get("GEMINI_API_KEY", None)
+    except Exception:
+        api_key = None
+    api_key = api_key or os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY")
+    if not api_key:
+        raise RuntimeError(
+            "GEMINI_API_KEY belum ditemukan. Tambahkan API key pada App \u2192 Settings \u2192 Secrets di Streamlit Cloud."
+        )
+    return genai.Client(api_key=api_key)
 
 
 def build_prompt(age_group: str, story_length: str, theme: str) -> str:
@@ -246,80 +253,36 @@ def generate_story(image_bytes: bytes, prompt: str, story_length: str) -> str:
         "Sedang (3–4 menit)": 260,
         "Panjang (5–6 menit)": 380,
     }
-    response = ollama.chat(
+    client = get_gemini_client()
+    response = client.models.generate_content(
         model=VISION_MODEL,
-        messages=[{"role": "user", "content": prompt, "images": [optimized_image]}],
-        options={
-            "temperature": 0.20,
-            "top_p": 0.80,
-            "repeat_penalty": 1.12,
-            "num_predict": token_limits.get(story_length, 500),
-            "num_ctx": 2048,
-            "num_thread": 8,
-        },
-        keep_alive="30m",
+        contents=[
+            prompt,
+            types.Part.from_bytes(data=optimized_image, mime_type="image/jpeg"),
+        ],
+        config=types.GenerateContentConfig(
+            temperature=0.20,
+            top_p=0.80,
+            max_output_tokens=token_limits.get(story_length, 500),
+        ),
     )
-    story = response["message"]["content"].strip()
+    story = (response.text or "").strip()
+    if not story:
+        raise RuntimeError("Gemini tidak mengembalikan teks cerita. Silakan coba lagi.")
     return remove_repeated_sentences(story)
 
 
 def make_audio_mp3(text: str) -> bytes:
-    """Buat narasi WAV dengan Piper, lalu konversi menjadi MP3 memakai FFmpeg."""
+    """Buat narasi MP3 bahasa Indonesia menggunakan layanan Google TTS gTTS."""
     if not text or not text.strip():
         raise ValueError("Teks cerita kosong.")
-
-    voice = load_voice()
-    ffmpeg_exe = imageio_ffmpeg.get_ffmpeg_exe()
-
-    # Gunakan file sementara agar FFmpeg membaca WAV secara langsung,
-    # bukan melalui pipe yang sebelumnya gagal dikenali.
-    with tempfile.TemporaryDirectory(prefix="smart_story_audio_") as temp_dir:
-        wav_path = Path(temp_dir) / "narasi.wav"
-        mp3_path = Path(temp_dir) / "narasi.mp3"
-
-        # Piper TTS 1.8.x menggunakan synthesize_wav() untuk menulis WAV.
-        # synthesize() pada API baru menghasilkan audio chunks, bukan file WAV.
-        with wave.open(str(wav_path), "wb") as wav_file:
-            if hasattr(voice, "synthesize_wav"):
-                voice.synthesize_wav(text.strip(), wav_file)
-            else:
-                # Kompatibilitas dengan versi Piper lama.
-                voice.synthesize(text.strip(), wav_file)
-
-        if not wav_path.exists() or wav_path.stat().st_size <= 44:
-            raise RuntimeError(
-                "Piper tidak menghasilkan audio WAV yang berisi suara. "
-                "Periksa teks cerita dan file model suara Piper."
-            )
-
-        command = [
-            ffmpeg_exe,
-            "-y",
-            "-hide_banner",
-            "-loglevel", "error",
-            "-i", str(wav_path),
-            "-vn",
-            "-codec:a", "libmp3lame",
-            "-b:a", "128k",
-            "-f", "mp3",
-            str(mp3_path),
-        ]
-
-        result = subprocess.run(
-            command,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            check=False,
-        )
-
-        if result.returncode != 0 or not mp3_path.exists() or mp3_path.stat().st_size == 0:
-            error_message = result.stderr.decode("utf-8", errors="replace").strip()
-            raise RuntimeError(
-                "Konversi MP3 gagal. "
-                + (error_message or "FFmpeg tidak menghasilkan file MP3.")
-            )
-
-        return mp3_path.read_bytes()
+    audio_buffer = BytesIO()
+    gTTS(text=text.strip(), lang="id", slow=False).write_to_fp(audio_buffer)
+    audio_buffer.seek(0)
+    audio_bytes = audio_buffer.read()
+    if not audio_bytes:
+        raise RuntimeError("Layanan text-to-speech tidak menghasilkan audio.")
+    return audio_bytes
 
 
 
@@ -406,7 +369,7 @@ with left:
                 else:
                     st.error("AI belum menghasilkan cerita. Silakan coba lagi.")
             except Exception as exc:
-                st.error("Gagal menganalisis gambar. Pastikan Ollama aktif dan model Vision tersedia.")
+                st.error("Gagal menganalisis gambar. Periksa GEMINI_API_KEY, kuota API, dan koneksi internet.")
                 st.exception(exc)
 
 with right:
@@ -446,13 +409,13 @@ with right:
             else:
                 if st.button("🔊 Buat Audio Cerita", type="primary", use_container_width=True):
                     try:
-                        with st.spinner("Piper sedang membuat narasi suara..."):
+                        with st.spinner("Sedang membuat narasi suara bahasa Indonesia..."):
                             audio_bytes = make_audio_mp3(story_text)
                         st.session_state["story_audio"] = audio_bytes
                         st.session_state["story_audio_name"] = f"{safe_filename(title)}.mp3"
                         st.rerun()
                     except Exception as exc:
-                        st.error("Gagal membuat suara. Periksa model Piper dan folder models.")
+                        st.error("Gagal membuat audio. Periksa koneksi internet dan coba kembali.")
                         st.exception(exc)
 
             st.download_button(
