@@ -3,6 +3,7 @@ import html
 import hashlib
 import time
 import os
+import asyncio
 from io import BytesIO
 from pathlib import Path
 
@@ -10,11 +11,11 @@ from PIL import Image, ImageOps
 import streamlit as st
 from google import genai
 from google.genai import types
-from gtts import gTTS
+import edge_tts
 
 # ============================================================
 # SMART STORY AI
-# Vision AI Gemini + Google Text-to-Speech
+# Vision AI Gemini + Microsoft Edge Neural TTS
 # ============================================================
 
 st.set_page_config(page_title="Smart Story AI", page_icon="📚", layout="wide")
@@ -273,16 +274,44 @@ def generate_story(image_bytes: bytes, prompt: str, story_length: str) -> str:
 
 
 def make_audio_mp3(text: str) -> bytes:
-    """Buat narasi MP3 bahasa Indonesia menggunakan layanan Google TTS gTTS."""
+    """Buat narasi MP3 dengan suara neural perempuan Indonesia Microsoft Edge."""
     if not text or not text.strip():
         raise ValueError("Teks cerita kosong.")
-    audio_buffer = BytesIO()
-    gTTS(text=text.strip(), lang="id", slow=False).write_to_fp(audio_buffer)
-    audio_buffer.seek(0)
-    audio_bytes = audio_buffer.read()
-    if not audio_bytes:
-        raise RuntimeError("Layanan text-to-speech tidak menghasilkan audio.")
-    return audio_bytes
+
+    # Hilangkan label format agar narator tidak membacakan kata "Judul"/
+    # "Pesan Moral" secara kaku. Jeda paragraf tetap dipertahankan.
+    narration_text = text.strip()
+    narration_text = re.sub(r"(?im)^\s*judul\s*:\s*", "", narration_text)
+    narration_text = re.sub(r"(?im)^\s*pesan\s*moral\s*:\s*", "Pesan moral. ", narration_text)
+    narration_text = re.sub(r"\n{3,}", "\n\n", narration_text).strip()
+
+    async def synthesize() -> bytes:
+        communicate = edge_tts.Communicate(
+            text=narration_text,
+            voice="id-ID-GadisNeural",
+            rate="-8%",       # Sedikit lebih lambat untuk cerita anak.
+            pitch="+2Hz",      # Sedikit lebih cerah dan hangat.
+            volume="+0%",
+        )
+        audio_buffer = BytesIO()
+        async for chunk in communicate.stream():
+            if chunk.get("type") == "audio":
+                audio_buffer.write(chunk.get("data", b""))
+        audio_bytes = audio_buffer.getvalue()
+        if not audio_bytes:
+            raise RuntimeError("Microsoft Neural TTS tidak menghasilkan audio.")
+        return audio_bytes
+
+    # Streamlit menjalankan skrip secara sinkron; asyncio.run cocok untuk
+    # menghasilkan satu file MP3 per permintaan audio.
+    try:
+        return asyncio.run(synthesize())
+    except RuntimeError as exc:
+        if "asyncio.run() cannot be called" in str(exc):
+            raise RuntimeError(
+                "Proses audio tidak dapat memulai event loop. Silakan muat ulang aplikasi dan coba lagi."
+            ) from exc
+        raise
 
 
 
@@ -409,13 +438,13 @@ with right:
             else:
                 if st.button("🔊 Buat Audio Cerita", type="primary", use_container_width=True):
                     try:
-                        with st.spinner("Sedang membuat narasi suara bahasa Indonesia..."):
+                        with st.spinner("Sedang membuat narasi neural Gadis dengan intonasi alami..."):
                             audio_bytes = make_audio_mp3(story_text)
                         st.session_state["story_audio"] = audio_bytes
                         st.session_state["story_audio_name"] = f"{safe_filename(title)}.mp3"
                         st.rerun()
                     except Exception as exc:
-                        st.error("Gagal membuat audio. Periksa koneksi internet dan coba kembali.")
+                        st.error("Gagal membuat audio neural. Periksa koneksi internet dan coba kembali.")
                         st.exception(exc)
 
             st.download_button(
