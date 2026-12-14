@@ -218,6 +218,18 @@ Pesan Moral: [satu kalimat singkat yang relevan]
 Jangan tampilkan analisis, daftar pengamatan, instruksi, atau penjelasan di luar format tersebut.""".strip()
 
 
+def normalize_story_text(text: str) -> str:
+    """Ubah newline literal dari respons AI menjadi baris baru sebenarnya."""
+    if not text:
+        return ""
+    # Respons model kadang berisi dua karakter literal: backslash dan n.
+    text = text.replace("\\r\\n", "\n")
+    text = text.replace("\\n", "\n")
+    text = text.replace("\\r", "\n")
+    text = re.sub(r"\n{3,}", "\n\n", text)
+    return text.strip()
+
+
 def remove_repeated_sentences(text: str) -> str:
     """Hapus kalimat identik yang muncul berulang, tanpa mengubah isi lainnya."""
     paragraphs = [p.strip() for p in re.split(r"\n\s*\n", text.strip()) if p.strip()]
@@ -267,7 +279,7 @@ def generate_story(image_bytes: bytes, prompt: str, story_length: str) -> str:
             max_output_tokens=token_limits.get(story_length, 500),
         ),
     )
-    story = (response.text or "").strip()
+    story = normalize_story_text(response.text or "")
     if not story:
         raise RuntimeError("Gemini tidak mengembalikan teks cerita. Silakan coba lagi.")
     return remove_repeated_sentences(story)
@@ -418,7 +430,7 @@ with right:
                     moral = clean.split(":", 1)[1].strip()
                 elif clean:
                     body_lines.append(clean)
-            story_body = "\\n\\n".join(body_lines)
+            story_body = "\n\n".join(body_lines)
             moral_html = f'<div class="moral"><b>🌱 Pesan Moral</b><br>{html.escape(moral)}</div>' if moral else ""
             st.markdown(
                 f'<div class="book-shell"><div class="book-art"><div class="book-art-emoji">🌳</div><div class="book-art-caption">✨ Cerita istimewa untukmu ✨</div></div><div class="book-copy"><div class="ribbon">🌟 {html.escape(title)}</div><div class="story-copy">{html.escape(story_body)}</div>{moral_html}</div></div>',
