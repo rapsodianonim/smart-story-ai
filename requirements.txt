@@ -1,4 +1,4 @@
 streamlit
 Pillow
 google-genai
-gTTS
+edge-tts
