@@ -1,0 +1,5 @@
+streamlit
+ollama
+piper-tts
+imageio-ffmpeg
+Pillow
