@@ -153,7 +153,7 @@ st.markdown("""
 </style>
 """, unsafe_allow_html=True)
 
-VISION_MODEL = "gemini-2.5-flash"
+VISION_MODEL = "gemini-3.5-flash-lite"
 HEADER_IMAGE = Path(__file__).with_name("smart_story_ai_header_fantasy.png")
 
 
